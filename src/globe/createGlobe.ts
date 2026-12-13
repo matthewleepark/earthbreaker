@@ -17,6 +17,7 @@ import {
   OpenStreetMapImageryProvider,
   Math as CesiumMath,
   Matrix4,
+  ShadowMode,
   Viewer,
   createGooglePhotorealistic3DTileset,
   type Cesium3DTileset,
@@ -111,6 +112,13 @@ export async function createGlobe(container: HTMLElement, ionToken: string | und
   scene.backgroundColor = Color.BLACK;
   if (scene.skyAtmosphere) scene.skyAtmosphere.show = true;
   scene.postProcessStages.fxaa.enabled = true;
+  // Sun shadows (switched on by the performance monitor on capable machines):
+  // soft-edged, reaching far enough to cover a valley, not so dark that
+  // shaded slopes turn black.
+  scene.shadowMap.softShadows = true;
+  scene.shadowMap.size = 2048;
+  scene.shadowMap.darkness = 0.4;
+  scene.shadowMap.maximumDistance = 12_000;
   // Only draw a frame when something changed (camera, tiles loading, or
   // simulation time while a disaster runs) instead of 60 times a second
   // regardless. This is the biggest saving when the view is still.
@@ -186,6 +194,9 @@ async function loadPhotoreal(viewer: Viewer): Promise<Cesium3DTileset> {
     },
   );
   tileset.show = false;
+  // Google's textures already have the real shadows of the day they were
+  // photographed; drawing ours on top would double them.
+  tileset.shadows = ShadowMode.DISABLED;
   viewer.scene.primitives.add(tileset);
   return tileset;
 }

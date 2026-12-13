@@ -58,7 +58,10 @@ export function PerformanceRow({ globe }: { globe: Globe }) {
   const [, bump] = useState(0);
   useEffect(() => perf.subscribe(() => bump((n) => n + 1)), [perf]);
   const text = usePolled(
-    () => (perf.fps === undefined ? `${perf.levelName} quality` : `${Math.round(perf.fps)} fps · ${perf.levelName} quality`),
+    () => {
+      const quality = `${perf.levelName} quality${perf.shadows ? " · sun shadows" : ""}`;
+      return perf.fps === undefined ? quality : `${Math.round(perf.fps)} fps · ${quality}`;
+    },
     1000,
     [perf],
   );

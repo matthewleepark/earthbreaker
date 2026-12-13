@@ -1,10 +1,10 @@
-export type LeftTab = "disasters" | "sculpt";
+export type LeftTab = "disasters" | "live" | "sculpt";
 
-/** The Disasters / Sculpt switch at the top of the left panel. */
+/** The Disasters / Live / Sculpt switch at the top of the left panel. */
 export function PanelTabs({ active, onTab }: { active: LeftTab; onTab: (tab: LeftTab) => void }) {
   return (
     <div className="panel-tabs" role="tablist" aria-label="Mode">
-      {(["disasters", "sculpt"] as const).map((tab) => (
+      {(["disasters", "live", "sculpt"] as const).map((tab) => (
         <button
           key={tab}
           type="button"
@@ -13,7 +13,7 @@ export function PanelTabs({ active, onTab }: { active: LeftTab; onTab: (tab: Lef
           className={active === tab ? "active" : ""}
           onClick={() => onTab(tab)}
         >
-          {tab === "disasters" ? "Disasters" : "Sculpt"}
+          {tab === "disasters" ? "Disasters" : tab === "live" ? "Live" : "Sculpt"}
         </button>
       ))}
     </div>

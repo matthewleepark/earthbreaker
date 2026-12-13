@@ -32,6 +32,9 @@ import { DisasterPanel, type Vent } from "./ui/DisasterPanel";
 import { SimControls } from "./ui/SimControls";
 import { isPhone } from "./ui/isPhone";
 import { SoundBoard } from "./audio/sound";
+import { LiveEarth, fetchQuakeStrike, guessStableCrust } from "./live/liveEarth";
+import { ago, type LiveItem } from "./live/feeds";
+import { LivePanel } from "./ui/LivePanel";
 
 const sound = new SoundBoard();
 /** How many times App has rendered; read through ?debug to check UI performance. */
@@ -66,6 +69,7 @@ export default function App() {
   appRenders++;
   const globeRef = useRef<Globe | null>(null);
   const simRef = useRef<SimulationController | null>(null);
+  const liveRef = useRef<LiveEarth | null>(null);
   const stopOrbitRef = useRef<(() => void) | null>(null);
   const lastRunRef = useRef<{ vent: Vent; params: Params; seed: number } | null>(null);
   /** Where the camera looks for the current eruption; the orbit circles this point. */
@@ -76,6 +80,7 @@ export default function App() {
   const [providerNote, setProviderNote] = useState<string>();
   /** The globe once ready, for components that subscribe to it directly. */
   const [readyGlobe, setReadyGlobe] = useState<Globe>();
+  const [live, setLive] = useState<LiveEarth>();
   const [selection, setSelection] = useState<Selection>();
   const [flying, setFlying] = useState(false);
   const [query, setQuery] = useState("");
@@ -113,6 +118,8 @@ export default function App() {
   const handleReady = useCallback((globe: Globe) => {
     globeRef.current = globe;
     simRef.current = new SimulationController(globe.viewer, sound, setSim);
+    liveRef.current = new LiveEarth(globe.viewer);
+    setLive(liveRef.current);
     // ?debug exposes the viewer in the console for testing camera views.
     if (new URLSearchParams(window.location.search).has("debug")) {
       (window as unknown as { earthbreaker: unknown }).earthbreaker = {
@@ -122,6 +129,7 @@ export default function App() {
         renders: () => appRenders,
         cesium: Cesium,
         globe,
+        live: liveRef.current,
       };
     }
     setGlobeState("ready");
@@ -376,6 +384,114 @@ export default function App() {
     setSculptPlacing(false);
   }, []);
 
+  // The Live tab: its markers show (and load) while it's open, and hide
+  // while a disaster runs.
+  useEffect(() => {
+    if (!live) return;
+    if (leftTab === "live") live.start();
+    live.setVisible(leftTab === "live");
+  }, [live, leftTab]);
+
+  /** Flies to a live earthquake or event and selects it. */
+  const openLiveItem = useCallback(
+    async (item: LiveItem) => {
+      const globe = globeRef.current;
+      if (!globe) return;
+      liveRef.current?.select(item.id);
+      setSearch({ kind: "idle" });
+      const ground = await sampleGroundHeight(globe, item.lon, item.lat);
+      const view: CameraView =
+        item.kind === "quake" ? { range: 180_000, heading: 0, pitch: -55 } : { range: 70_000, heading: 0, pitch: -45 };
+      goTo({
+        name: item.kind === "quake" ? `M${item.mag.toFixed(1)} · ${item.place}` : item.title,
+        detail:
+          item.kind === "quake"
+            ? `Real earthquake, ${ago(item.time)} · ${Math.round(item.depthKm)} km deep · USGS`
+            : `Live event, reported ${ago(item.time)} · NASA EONET`,
+        lat: item.lat,
+        lon: item.lon,
+        elevationM: ground,
+        elevationSource: ground === undefined ? undefined : "Cesium World Terrain",
+        volcanic: item.kind === "event" && item.category === "volcanoes" ? true : undefined,
+        aimHeightM: ground ?? 0,
+        view,
+        closeView: closeViewFor(view),
+      });
+    },
+    [goTo],
+  );
+
+  /** Sets up the Earthquake disaster to replay a real quake, with its real fault direction when the USGS has one. */
+  const simulateLiveQuake = useCallback(
+    async (item: LiveItem & { kind: "quake" }) => {
+      await openLiveItem(item);
+      const quake = DISASTERS.find((d) => d.id === "earthquake");
+      if (!quake) return;
+      setDisasterId(quake.id);
+      setParams({
+        ...quake.defaults,
+        magnitude: Math.min(9.5, Math.max(4, Math.round(item.mag * 10) / 10)),
+        depth: Math.min(150, Math.max(2, Math.round(item.depthKm))),
+        crust: guessStableCrust(item.lon, item.lat) ? 1 : 0,
+      });
+      setLeftTab("disasters");
+      const strike = await fetchQuakeStrike(item.id);
+      if (strike !== undefined) {
+        setParams((p) => ({ ...p, strike: Math.round((((strike % 180) + 180) % 180) / 15) * 15 % 180 }));
+      }
+    },
+    [openLiveItem],
+  );
+
+  /** Arms a volcanic eruption at a volcano NASA reports as erupting now. */
+  const eruptLiveVolcano = useCallback(
+    async (item: LiveItem & { kind: "event" }) => {
+      const globe = globeRef.current;
+      if (!globe) return;
+      liveRef.current?.select(item.id);
+      // EONET positions are approximate; put the vent on the nearby summit.
+      const summit = await findSummit(globe, item.lon, item.lat, 3000);
+      const lat = summit?.lat ?? item.lat;
+      const lon = summit?.lon ?? item.lon;
+      const ground = summit?.heightM ?? (await sampleGroundHeight(globe, lon, lat));
+      const view: CameraView = { range: 22_000, heading: 0, pitch: -25 };
+      const name = item.title.replace(/,.*$/, "");
+      goTo({
+        name,
+        detail: `Erupting now, reported ${ago(item.time)} · NASA EONET`,
+        lat,
+        lon,
+        elevationM: ground,
+        elevationSource: ground === undefined ? undefined : summit ? "Highest point nearby, Cesium World Terrain" : "Cesium World Terrain",
+        volcanic: true,
+        aimHeightM: ground ?? 0,
+        view,
+        closeView: closeViewFor(view),
+      });
+      setVent({ name, lat, lon, match: { kind: "real", name } });
+      const volcano = DISASTERS.find((d) => d.id === "volcano");
+      if (volcano) {
+        setDisasterId(volcano.id);
+        setParams(volcano.defaults);
+      }
+      setLeftTab("disasters");
+    },
+    [goTo],
+  );
+
+  // On the Live tab, clicking a marker opens it.
+  useEffect(() => {
+    const globe = globeRef.current;
+    if (leftTab !== "live" || picking || !globe || !live) return;
+    const handler = new ScreenSpaceEventHandler(globe.viewer.canvas);
+    handler.setInputAction((click: { position: Cartesian2 }) => {
+      const id = live.pick(click.position.x, click.position.y);
+      const item = id ? live.item(id) : undefined;
+      if (item) void openLiveItem(item);
+    }, ScreenSpaceEventType.LEFT_CLICK);
+    return () => handler.destroy();
+  }, [leftTab, picking, live, openLiveItem]);
+
   const runDisaster = useCallback(
     async (runVent: Vent, runParams: Params, seed: number) => {
       const globe = globeRef.current;
@@ -485,6 +601,11 @@ export default function App() {
 
   const ready = globeState === "ready";
   const simActive = sim.status !== "idle";
+
+  useEffect(() => {
+    live?.setSuppressed(simActive);
+    readyGlobe?.perf.setShadowsBlocked(simActive);
+  }, [live, readyGlobe, simActive]);
 
   return (
     <div className={simActive ? "app sim-active" : "app"}>
@@ -603,6 +724,15 @@ export default function App() {
           onTab={switchTab}
         />
       )}
+      {ready && leftTab === "live" && live && (
+        <LivePanel
+          live={live}
+          onTab={switchTab}
+          onOpen={openLiveItem}
+          onSimulateQuake={simulateLiveQuake}
+          onErupt={eruptLiveVolcano}
+        />
+      )}
       {ready && leftTab === "sculpt" && (
         <SculptPanel
           onTab={switchTab}
@@ -711,8 +841,9 @@ export default function App() {
               <li><kbd>Esc</kbd> close menus or cancel picking a vent</li>
             </ul>
             <p className="fine">
-              Terrain and imagery come from real geographic data. Eruptions are simplified time-lapse
-              visualisations, not scientific forecasts.
+              Terrain and imagery come from real geographic data, and the Live tab shows real earthquakes
+              and events. Disasters use published scientific relations for their sizes, shaking, blast and
+              heat, but they are visualisations, not forecasts.
             </p>
             <button type="button" className="chip" onClick={() => setHelpOpen(false)}>
               Close

@@ -1,6 +1,7 @@
 import type { DisasterDefinition } from "./types";
 import { volcanicEruption } from "./volcano/eruption";
 import { meteorImpact } from "./meteor/impact";
+import { earthquake } from "./quake/earthquake";
 
 const later = (id: string, name: string, category: string, description: string): DisasterDefinition => ({
   id,
@@ -18,6 +19,6 @@ const later = (id: string, name: string, category: string, description: string):
 export const DISASTERS: DisasterDefinition[] = [
   volcanicEruption,
   meteorImpact,
-  later("earthquake", "Earthquake", "Geological", "Ground shaking around an epicentre."),
+  earthquake,
   later("landslide", "Landslide", "Geological", "Rock, soil or snow sliding downhill."),
 ];

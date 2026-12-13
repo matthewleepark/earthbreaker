@@ -1,4 +1,4 @@
-import type { Cesium3DTileset, Viewer } from "cesium";
+import { ShadowMode, type Cesium3DTileset, type Viewer } from "cesium";
 
 /**
  * Keeps rendering cost in line with the machine, in two ways.
@@ -30,16 +30,18 @@ interface Level {
   buildingsError: number;
   /** Multiplier on effect particle counts. */
   effects: number;
+  /** Real-time sun shadows from terrain and buildings (costly, so only on the top levels). */
+  shadows: boolean;
 }
 
 function levels(): Level[] {
   const sharp = Math.min(window.devicePixelRatio || 1, 1.5);
   return [
-    { name: "Ultra", resolution: sharp, tilesError: 8, globeError: 1.5, buildingsError: 8, effects: 1 },
-    { name: "High", resolution: 1, tilesError: 12, globeError: 1.75, buildingsError: 12, effects: 1 },
-    { name: "Medium", resolution: 0.85, tilesError: 16, globeError: 2, buildingsError: 16, effects: 0.75 },
-    { name: "Low", resolution: 0.72, tilesError: 20, globeError: 2.5, buildingsError: 24, effects: 0.55 },
-    { name: "Lowest", resolution: 0.6, tilesError: 28, globeError: 3, buildingsError: 32, effects: 0.4 },
+    { name: "Ultra", resolution: sharp, tilesError: 8, globeError: 1.5, buildingsError: 8, effects: 1, shadows: true },
+    { name: "High", resolution: 1, tilesError: 12, globeError: 1.75, buildingsError: 12, effects: 1, shadows: true },
+    { name: "Medium", resolution: 0.85, tilesError: 16, globeError: 2, buildingsError: 16, effects: 0.75, shadows: false },
+    { name: "Low", resolution: 0.72, tilesError: 20, globeError: 2.5, buildingsError: 24, effects: 0.55, shadows: false },
+    { name: "Lowest", resolution: 0.6, tilesError: 28, globeError: 3, buildingsError: 32, effects: 0.4, shadows: false },
   ];
 }
 
@@ -96,6 +98,8 @@ export class PerformanceMonitor {
   private lastInput = 0;
   /** A quality change waiting for the camera to stop. */
   private pending = false;
+  /** Shadows held off while a disaster runs (see setShadowsBlocked). */
+  private shadowsBlocked = false;
 
   constructor(viewer: Viewer, tileset?: Cesium3DTileset, buildings?: Cesium3DTileset) {
     this.viewer = viewer;
@@ -150,6 +154,23 @@ export class PerformanceMonitor {
     const lift = this.interacting && this.mode === "balanced";
     // undefined is Cesium's default: render at the screen's refresh rate.
     this.viewer.targetFrameRate = (lift ? undefined : this.rules.fps) as number;
+  }
+
+  /** True while real-time shadows are on. */
+  get shadows(): boolean {
+    return this.table[this.level].shadows && !this.shadowsBlocked;
+  }
+
+  /**
+   * Cesium's shadow map draws dark slabs across the textures disasters drape
+   * over the ground (lava, craters, intensity maps), so shadows are switched
+   * off while a disaster runs.
+   */
+  setShadowsBlocked(blocked: boolean) {
+    if (blocked === this.shadowsBlocked) return;
+    this.shadowsBlocked = blocked;
+    this.apply();
+    this.listeners.forEach((l) => l());
   }
 
   /** Multiplier (0.4–1) for how many particles effects should emit. */
@@ -230,6 +251,9 @@ export class PerformanceMonitor {
     this.viewer.scene.globe.maximumScreenSpaceError = l.globeError;
     if (this.tileset) this.tileset.maximumScreenSpaceError = l.tilesError;
     if (this.buildings) this.buildings.maximumScreenSpaceError = l.buildingsError;
+    // Mountains and buildings cast shadows from the scene's sun (or moon).
+    this.viewer.shadows = this.shadows;
+    this.viewer.terrainShadows = this.shadows ? ShadowMode.ENABLED : ShadowMode.DISABLED;
     this.viewer.scene.requestRender();
   }
 }

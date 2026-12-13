@@ -5,9 +5,12 @@ import { ashPuffTexture, glowTexture } from "./volcano/textures";
 /**
  * What a disaster is doing to a building right now:
  * "burn" sets it on fire; "bury" sets it on fire and collapses it once it has
- * burned; "obliterate" removes it at once (inside an impact crater).
+ * burned; "obliterate" removes it at once (inside an impact crater);
+ * "collapse" brings it down in a cloud of dust without fire (shaking, a blast
+ * wave); "damage" cracks it, greying it and shaking dust off, but it stands.
+ * A damaged building can still catch fire later.
  */
-export type Hazard = "none" | "burn" | "bury" | "obliterate";
+export type Hazard = "none" | "burn" | "bury" | "obliterate" | "collapse" | "damage";
 
 /** Burning, then charred; buried buildings collapse at the end. */
 const BURN_S = 7;
@@ -20,6 +23,12 @@ const FLAME = new Color(1, 0.55, 0.15, 1);
 const EMBER = new Color(0.95, 0.3, 0.06, 1);
 const CHARRED = new Color(0.11, 0.095, 0.085, 1);
 const SMOKE = new Color(0.16, 0.15, 0.14, 1);
+/** Pale concrete and plaster dust from collapses. */
+const DUST = new Color(0.62, 0.57, 0.5, 1);
+/** Cracked, dust-covered walls. */
+const CRACKED = new Color(0.5, 0.47, 0.43, 1);
+/** Seconds a shaken building sways before it comes down. */
+const SWAY_S = 1.4;
 
 interface Burning {
   ref: BuildingRef;
@@ -31,6 +40,8 @@ interface Burning {
   buried: boolean;
   /** Collapsed and counted in `destroyed`. */
   counted: boolean;
+  /** "fire" burns (and maybe collapses); "collapse" falls without fire; "damage" only cracks. */
+  kind: "fire" | "collapse" | "damage";
 }
 
 interface Smoke {
@@ -40,6 +51,7 @@ interface Smoke {
   age: number;
   life: number;
   alive: boolean;
+  dust: boolean;
 }
 
 /**
@@ -70,6 +82,10 @@ export class BuildingFires {
   private readonly step = new Cartesian3();
   reached = 0;
   destroyed = 0;
+  /** Buildings cracked but left standing. */
+  damaged = 0;
+  /** Buildings set on fire. */
+  fires = 0;
 
   constructor(
     scene: Scene,
@@ -94,7 +110,7 @@ export class BuildingFires {
     }
     for (let i = 0; i < MAX_SMOKE; i++) {
       const billboard = this.smoke.add({ image: ashPuffTexture(), position: Cartesian3.ZERO, sizeInMeters: true, show: false });
-      this.smokePool.push({ billboard, position: new Cartesian3(), rise: 0, age: 0, life: 1, alive: false });
+      this.smokePool.push({ billboard, position: new Cartesian3(), rise: 0, age: 0, life: 1, alive: false, dust: false });
     }
     scene.primitives.add(this.smoke);
     scene.primitives.add(this.flames);
@@ -116,12 +132,21 @@ export class BuildingFires {
       if (collapsing && !b.counted) {
         b.counted = true;
         this.destroyed++;
-        for (let k = 0; k < 4; k++) this.puff(b.base, 2.2, 0.6);
+        const dust = b.kind === "collapse";
+        const size = dust ? Math.min(4, 1.6 + b.ref.heightM / 25) : 2.2;
+        for (let k = 0; k < (dust ? 6 : 4); k++) this.puff(b.base, size, dust ? 0.35 : 0.6, dust);
       }
       // While "Before" is showing, buildings keep their normal look.
       if (this.visible) {
         if (collapsing) {
           feature.show = false;
+        } else if (b.kind === "collapse") {
+          // Swaying and shedding dust before it gives way.
+          const sway = 0.5 + 0.5 * Math.sin(this.clock * 23 + b.roof.x * 0.01);
+          Color.lerp(CRACKED, DUST, sway, this.colour);
+          feature.color = this.colour;
+        } else if (b.kind === "damage") {
+          feature.color = CRACKED;
         } else if (t < BURN_S) {
           // Flicker between flame and ember colours, darkening as it burns out.
           const flicker = 0.5 + 0.5 * Math.sin(this.clock * 17 + b.roof.x * 0.01);
@@ -144,7 +169,7 @@ export class BuildingFires {
         }
       }
       // A column of smoke while it burns, thinning as it chars.
-      if (t < BURN_S + 4) {
+      if (b.kind === "fire" && t < BURN_S + 4) {
         b.smokeClock -= dt;
         if (b.smokeClock <= 0) {
           b.smokeClock = t < BURN_S ? 0.45 : 1.1;
@@ -164,8 +189,8 @@ export class BuildingFires {
       }
       Cartesian3.add(s.position, Cartesian3.multiplyByScalar(this.up, s.rise * dt, this.step), s.position);
       s.billboard.position = s.position;
-      s.billboard.scale = 1 + 3 * f;
-      Color.clone(SMOKE, this.colour).alpha = 0.7 * (1 - f) * Math.min(1, s.age / 0.4);
+      s.billboard.scale = 1 + (s.dust ? 4 : 3) * f;
+      Color.clone(s.dust ? DUST : SMOKE, this.colour).alpha = (s.dust ? 0.8 : 0.7) * (1 - f) * Math.min(1, s.age / 0.4);
       s.billboard.color = this.colour;
     }
   }
@@ -175,8 +200,15 @@ export class BuildingFires {
     for (const ref of this.buildings.within(west, south, east, north)) {
       const existing = this.burning.get(ref.feature);
       if (existing) {
-        // A burning building can still end up buried (lava keeps thickening).
-        if (!existing.buried && this.hazard(ref) === "bury") existing.buried = true;
+        if (existing.kind === "fire") {
+          // A burning building can still end up buried (lava keeps thickening).
+          if (!existing.buried && this.hazard(ref) === "bury") existing.buried = true;
+        } else if (existing.kind === "damage") {
+          // A cracked building can still fall in an aftershock or catch fire.
+          const next = this.hazard(ref);
+          if (next === "collapse") this.startCollapse(existing);
+          else if (next === "burn" || next === "bury") this.ignite(existing, next === "bury");
+        }
         continue;
       }
       const hazard = this.hazard(ref);
@@ -186,7 +218,7 @@ export class BuildingFires {
       if (hazard === "obliterate") {
         // Gone at once: no fire, just a burst of dust where it stood.
         this.burning.set(ref.feature, {
-          ref, since: this.clock - COLLAPSE_AT_S, base, roof: base, smokeClock: Infinity, buried: true, counted: false,
+          ref, since: this.clock - COLLAPSE_AT_S, base, roof: base, smokeClock: Infinity, buried: true, counted: false, kind: "fire",
         });
         this.reached++;
         continue;
@@ -199,23 +231,59 @@ export class BuildingFires {
         smokeClock: Math.random() * 0.4,
         buried: hazard === "bury",
         counted: false,
+        kind: "fire",
       };
-      const flame = this.freeFlames.pop();
-      if (flame) {
-        flame.position = Cartesian3.fromDegrees(ref.lon, ref.lat, ground + ref.heightM * 0.7);
-        flame.width = flame.height = Math.max(35, ref.heightM * 3);
-        flame.show = true;
-        b.flame = flame;
-      }
       this.burning.set(ref.feature, b);
       this.reached++;
+      if (hazard === "collapse") {
+        this.startCollapse(b);
+      } else if (hazard === "damage") {
+        b.kind = "damage";
+        b.smokeClock = Infinity;
+        this.damaged++;
+        this.puff(b.roof, 0.8, 0.3, true);
+      } else {
+        this.ignite(b, hazard === "bury");
+      }
     }
   }
 
-  private puff(at: Cartesian3, size: number, rise: number) {
+  /** Sways for a moment, then comes down in a cloud of dust. */
+  private startCollapse(b: Burning) {
+    if (b.kind === "damage") this.damaged--;
+    b.kind = "collapse";
+    b.buried = true;
+    b.smokeClock = Infinity;
+    b.since = this.clock - (COLLAPSE_AT_S - SWAY_S * (0.6 + Math.random() * 0.8));
+    this.puff(b.roof, 1, 0.3, true);
+  }
+
+  /** Sets a building (new, or cracked earlier) on fire. */
+  private startFire(b: Burning) {
+    const flame = this.freeFlames.pop();
+    if (flame) {
+      flame.position = Cartesian3.lerp(b.base, b.roof, 0.7, new Cartesian3());
+      flame.width = flame.height = Math.max(35, b.ref.heightM * 3);
+      flame.show = true;
+      b.flame = flame;
+    }
+  }
+
+  private ignite(b: Burning, buried: boolean) {
+    if (b.kind === "damage") this.damaged--;
+    b.kind = "fire";
+    b.buried = buried;
+    b.since = this.clock;
+    b.smokeClock = Math.random() * 0.4;
+    this.fires++;
+    this.startFire(b);
+  }
+
+  private puff(at: Cartesian3, size: number, rise: number, dust = false) {
     const s = this.smokePool[this.nextSmoke];
     this.nextSmoke = (this.nextSmoke + 1) % MAX_SMOKE;
     s.alive = true;
+    s.dust = dust;
     s.age = 0;
     s.life = 4 + Math.random() * 2;
     s.rise = 60 * rise * (0.7 + Math.random() * 0.6);

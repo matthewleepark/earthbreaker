@@ -23,6 +23,8 @@ export interface ParamSpec {
   /** Shown after the value, e.g. "s" or "m/s". */
   unit?: string;
   hint?: string;
+  /** Names for each whole-number value, shown instead of the number (a setting with a few choices). */
+  labels?: string[];
 }
 
 export type Params = Record<string, number>;

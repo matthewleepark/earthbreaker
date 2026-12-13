@@ -100,8 +100,8 @@ export const DisasterPanel = memo(function DisasterPanel(props: Props) {
             <span className="param-label">
               {p.label}
               <output>
-                {formatValue(params[p.key], p.step)}
-                {p.unit ?? ""}
+                {p.labels ? (p.labels[Math.round(params[p.key] - p.min)] ?? params[p.key]) : formatValue(params[p.key], p.step)}
+                {p.labels ? "" : (p.unit ?? "")}
               </output>
             </span>
             <input

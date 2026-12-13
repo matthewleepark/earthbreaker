@@ -5,8 +5,10 @@ disasters over that terrain.
 
 Live: <https://matthewleepark.github.io/earthbreaker/>
 
-Terrain and imagery come from real geographic data. Disaster effects are simplified time-lapse
-visualisations, **not** scientific forecasts.
+Terrain and imagery come from real geographic data, and the **Live** tab shows real earthquakes and
+natural events as they happen. Disaster sizes, shaking, blast and heat come from published
+scientific relations (cited below and in the code); the effects are still visualisations, **not**
+forecasts.
 
 ## Status
 
@@ -59,8 +61,21 @@ visualisations, **not** scientific forecasts.
 **Second disaster: meteor impact (done)**
 
 - Pick an impact point the same way as a vent, then press Trigger. Nothing falls until you do.
-- Settings: rock diameter (30–800 m), speed (11–40 km/s), entry angle, approach direction,
+- Settings: rock diameter (15–800 m), speed (11–40 km/s), entry angle, approach direction,
   duration, and wind direction and strength.
+- **Air entry (real physics):** the atmosphere slows the rock, ram pressure breaks it apart, and
+  the fragments spread into a "pancake" (Collins et al. 2005, eqs. 8–20, integrated numerically in
+  `meteor/scaling.ts`). If it spreads to 7 times its width before landing, it explodes in the air
+  instead: no crater, just a fireball in the sky, a blast wave and fires. Checks against real
+  events (tests): Chelyabinsk 2013 bursts about 31 km up (real: ~27–30 km); Tunguska 1908 about
+  5 km up (real: ~5–10 km); Meteor Crater's iron body reaches the ground.
+- **Blast and heat zones (real physics):** rings on the ground mark where the blast wave reaches
+  20 psi (concrete destroyed), 5 psi (houses flattened) and 1 psi (windows shatter), and how far
+  the heat flash sets dry vegetation alight (Collins et al. eqs. 33–36 and 54, thresholds from
+  Glasstone & Dolan). The blast wave travels outward at its real speed, supersonic near the
+  centre and slowing toward the speed of sound, and buildings are only hit when it arrives. The
+  fires start out to the heat-flash radius. The details panel also gives the equivalent
+  earthquake magnitude.
 - The phases:
   - **Incoming:** the camera eases up to the top of the meteor's path and rides down just ahead
     of it, looking back up at it against the sky. You see:
@@ -111,6 +126,61 @@ visualisations, **not** scientific forecasts.
   On real terrain, an impact at or below sea level is marked as an ocean impact.
 - Every impact is labelled as hypothetical: no known asteroid is on course to hit anywhere.
 - The meteor runs in the terrain view, since Google's 3D mesh can't be reshaped into a crater.
+
+**Third disaster: earthquake (done)**
+
+- Pick an epicentre (or replay a real quake from the Live tab), set magnitude (4–9.5), depth,
+  fault direction, crust type and building codes, and press Trigger.
+- Everything comes from published relations (`disasters/quake/seismology.ts`, with tests):
+  - **Fault size** from magnitude: length, depth and slip (Wells & Coppersmith 1994). The fault
+    glows as the rupture front runs along it at 2.8 km/s; a big shallow quake breaks the surface.
+  - **Seismic waves at real speed:** P waves (6 km/s) and S waves (3.5 km/s) spread as rings.
+    At 1× they move in real time, so a big quake takes minutes to cross the map; use 2–4× to
+    speed it up.
+  - **Intensity map:** as the S waves pass, the ground fills in with USGS ShakeMap colours.
+    Intensity with distance comes from the "Did You Feel It?" relation (Atkinson & Wald 2007),
+    with separate curves for active plate boundaries and stable interiors (where shaking carries
+    much farther). Peak ground acceleration comes from Worden et al. (2012).
+  - **Buildings:** each building's chance of heavy damage or collapse comes from lognormal
+    fragility curves in ground acceleration (the form HAZUS uses), by height and building-code
+    era. Damaged buildings turn grey and shed dust; collapsing ones sway and come down in a dust
+    cloud; some damaged ones catch fire afterwards (fire following earthquake, as in 1906 San
+    Francisco and 1995 Kobe). Replay brings down the same buildings.
+  - **Aftershocks:** a first-day sequence, compressed into about 25 s: times from Omori's law,
+    sizes from the Gutenberg–Richter law, the largest about 1.2 magnitudes below the mainshock
+    (Båth's law). The panel gives the Reasenberg & Jones (1989) forecast: the chance of a big
+    aftershock within a week.
+- The camera shakes according to the shaking where it is (less from high up). Dust rises where
+  strong shaking passes. A shallow M7+ under the sea is flagged as possibly tsunami-generating
+  (not modelled).
+
+**Live Earth (done)**
+
+- The **Live** tab shows what is happening on the real Earth now, refreshed every 5 minutes:
+  - **Earthquakes** from the USGS (M2.5+ past day or week, M4.5+ past week, or significant quakes
+    past month), coloured by age the way USGS maps do and sized by magnitude, with depth, PAGER
+    alert level, tsunami flag and "felt" reports.
+  - **Natural events** from NASA EONET: wildfires, erupting volcanoes, tropical storms (with their
+    tracks), sea ice, floods and dust storms.
+- Click a marker or a list entry to fly there. Then:
+  - **Simulate this earthquake** sets up the Earthquake disaster with the quake's real magnitude
+    and depth, its real fault direction when the USGS has published a moment tensor, and a guess
+    at the crust type from its location.
+  - **Erupt this volcano** arms an eruption at a volcano NASA reports as erupting, with the vent
+    moved onto its summit.
+- **Yesterday from space:** NASA's true-colour picture of the whole planet from the day before
+  (VIIRS on NOAA-20, through NASA GIBS), with real clouds, smoke and snow. It fades out as you
+  zoom in past its 375 m resolution.
+
+**Visual realism**
+
+- **Sun shadows:** at the High and Ultra quality levels, mountains and 3D buildings cast soft
+  shadows from the scene's sun (or moon). They're off while a disaster runs: Cesium's shadow map
+  draws dark slabs across the textures disasters drape on the ground. Google's photoreal tiles
+  never get them, because their photos already contain real shadows.
+- The volcano's details panel now gives the eruption rate needed to hold up its ash column, from
+  the relation the USGS uses for ash forecasts (Mastin et al. 2009), and the VEI that rate would
+  reach over 9 hours.
 
 **Time of day (done)**
 
@@ -361,6 +431,18 @@ tests/                        Lava model, sculpt, fire spread, impact scaling an
 - The volcano list (`data/volcanoes.ts`) uses approximate summit or crater coordinates, good to about
   a kilometre. Elevations for these come from the terrain model on arrival, not from a published
   figure.
+- **USGS Earthquake Hazards Program** real-time GeoJSON feeds and event detail feeds (public
+  domain, no key). <https://earthquake.usgs.gov/earthquakes/feed/>
+- **NASA EONET** (Earth Observatory Natural Event Tracker) v3, open events. Each event links to
+  the agency that reported it (InciWeb/IRWIN, Smithsonian GVP, JTWC, US National Ice Center...).
+  <https://eonet.gsfc.nasa.gov/>
+- **NASA GIBS** VIIRS NOAA-20 corrected-reflectance true-colour imagery (no key). We acknowledge
+  the use of imagery from NASA's Global Imagery Browse Services (GIBS), part of NASA's Earth
+  Science Data and Information System (ESDIS).
+- Scientific relations, each cited where it's used: Collins, Melosh & Marcus (2005) for impacts;
+  Glasstone & Dolan (1977) damage thresholds; Wells & Coppersmith (1994) fault size; Atkinson &
+  Wald (2007) intensity; Worden et al. (2012) acceleration; Reasenberg & Jones (1989)
+  aftershocks; Hanks & Kanamori (1979) moment; Mastin et al. (2009) eruption columns.
 
 ## Known limitations
 
@@ -452,4 +534,5 @@ Taken from the project blueprint. The eruption was moved ahead of buildings on r
 4. ~~Simulation controls: pause, resume, reset, timeline, before/after~~
 5. ~~Environment: 3D buildings (Cesium OSM Buildings / Google Photorealistic 3D Tiles)~~; procedural settlements where there's no building data are still to do
 6. Polish: lighting, camera work, performance
-7. More disasters: ~~meteor impact~~, earthquake, landslide
+7. More disasters: ~~meteor impact~~, ~~earthquake~~, landslide
+8. ~~Live Earth: real earthquakes and natural events, replayable as simulations~~

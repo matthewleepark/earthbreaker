@@ -1,4 +1,13 @@
-import { Cartesian3, Rectangle } from "cesium";
+import {
+  Cartesian2,
+  Cartesian3,
+  Color,
+  ColorMaterialProperty,
+  CustomDataSource,
+  HeightReference,
+  LabelStyle,
+  Rectangle,
+} from "cesium";
 import type { DisasterContext, DisasterDefinition, DisasterInstance, DisasterStatus, Metric, Params, Site } from "../types";
 import { seededRandom } from "../random";
 import { gridHeight, groundHeights, loadGround } from "../terrainGrid";
@@ -7,7 +16,17 @@ import { BuildingFires } from "../buildingFires";
 import { Plume } from "../volcano/plume";
 import { Debris } from "../volcano/debris";
 import { editDelta, type SculptEdit } from "../../globe/sculptShapes";
-import { craterFor, impactEnergyMt } from "./scaling";
+import {
+  BLAST_THRESHOLDS,
+  HEAT_THRESHOLDS,
+  atmosphericEntry,
+  blastRadiusM,
+  craterFor,
+  impactEnergyMt,
+  impactSeismicMagnitude,
+  overpressurePa,
+  thermalRadiusM,
+} from "./scaling";
 import { FireSpread, treeLineM } from "./fireSpread";
 import { MeteorEntry } from "./entry";
 import { Wildfire } from "./wildfire";
@@ -42,14 +61,14 @@ export const meteorImpact: DisasterDefinition = {
   siteLabel: "Impact point",
   siteNote: {
     title: "Hypothetical impact.",
-    text: "No known asteroid is on course to hit here. Crater size comes from published impact-scaling formulas; the blast and fires are simplified.",
+    text: "No known asteroid is on course to hit here. Air entry, airbursts, crater size, blast and heat come from Collins et al. (2005), the model behind Purdue's Impact Earth calculator. Small stony rocks usually explode in the air, like Chelyabinsk (2013) and Tunguska (1908).",
   },
   needsTerrain: true,
   available: true,
   description:
     "A meteor streaks in and hits: a blinding flash, a blast wave, a crater blasted into the real terrain, rock thrown for kilometres, and forest fires spreading from the impact.",
   params: [
-    { key: "diameter", label: "Meteor size", min: 30, max: 800, step: 10, unit: " m", hint: "Diameter of a stony asteroid" },
+    { key: "diameter", label: "Meteor size", min: 15, max: 800, step: 5, unit: " m", hint: "Diameter of a stony asteroid; under ~80 m they usually burst in the air" },
     { key: "speed", label: "Speed", min: 11, max: 40, step: 1, unit: " km/s", hint: "Most hit Earth at 15–25 km/s" },
     { key: "angle", label: "Entry angle", min: 15, max: 90, step: 5, unit: "°", hint: "90 = straight down" },
     { key: "approach", label: "Coming from", min: 0, max: 345, step: 15, unit: "°", hint: "0 = north, 90 = east" },
@@ -66,16 +85,49 @@ async function createImpact(ctx: DisasterContext, site: Site, params: Params, se
   const rng = seededRandom(seed);
   const duration = params.duration;
   const impactor = { diameterM: params.diameter, speedMs: params.speed * 1000, angleDeg: params.angle, densityKgM3: DENSITY };
-  const crater = craterFor(impactor);
-  const energyMt = impactEnergyMt(impactor);
-  const craterR = crater.diameterM / 2;
-  // Rough stand-ins, not modelled physics: heat ignites vegetation out to a
-  // few crater widths, and the blast wrecks buildings out to three.
-  const igniteR = Math.min(35_000, Math.max(1_500, 5 * crater.diameterM));
-  const blastR = 3 * crater.diameterM;
-  // The dust cloud's height grows with the crater (a few to ~40 km).
-  const columnM = Math.min(40_000, Math.max(6_000, crater.diameterM * 6));
-  const strength = Math.min(1, 0.55 + crater.diameterM / 8000);
+  // The air slows it and may break it up and burst it before it lands.
+  const fall = atmosphericEntry(impactor);
+  const burstM = fall.airburstM ?? 0;
+  const airburst = fall.airburstM !== undefined;
+  const crater = craterFor({ ...impactor, speedMs: fall.speedMs });
+  const startMt = impactEnergyMt(impactor);
+  const energyMt = fall.energyMt;
+  const craterR = airburst ? 0 : crater.diameterM / 2;
+  // Ground damage from the blast wave and the fireball's heat, measured from
+  // the burst point (on the ground, or up in the air).
+  const concreteR = blastRadiusM(energyMt, BLAST_THRESHOLDS.concrete, burstM);
+  const housesR = blastRadiusM(energyMt, BLAST_THRESHOLDS.houses, burstM);
+  const windowsR = blastRadiusM(energyMt, BLAST_THRESHOLDS.windows, burstM);
+  const heatR = thermalRadiusM(energyMt, HEAT_THRESHOLDS.dryFuelIgnites);
+  const burnsR = thermalRadiusM(energyMt, HEAT_THRESHOLDS.thirdDegreeBurns);
+  const groundHeat = (r: number) => Math.sqrt(Math.max(0, r * r - burstM * burstM));
+  // The fire model covers up to 40 km each way.
+  const igniteR = Math.min(35_000, groundHeat(heatR));
+  const blastR = housesR;
+  const quakeMag = impactSeismicMagnitude(energyMt);
+  // Arrival time of the blast wave at each distance: it leaves supersonic
+  // and slows toward the speed of sound as its pressure drops (shock Mach
+  // number from the Rankine–Hugoniot relation).
+  const blastArrival = (() => {
+    const table: number[] = [0];
+    const stepM = Math.max(25, windowsR / 400);
+    let t = 0;
+    for (let k = 1; k <= 410; k++) {
+      const r = k * stepM;
+      const p = overpressurePa(energyMt, Math.hypot(r, burstM));
+      const mach = Math.sqrt(1 + ((1.4 + 1) / (2 * 1.4)) * (p / 101_325));
+      t += stepM / (343 * mach);
+      table.push(t);
+    }
+    return (d: number) => {
+      const x = Math.min(table.length - 1.001, d / stepM);
+      const k = Math.floor(x);
+      return table[k] + (table[k + 1] - table[k]) * (x - k) + burstM / 343 / 3;
+    };
+  })();
+  // The dust cloud's height grows with the energy (a few to ~40 km).
+  const columnM = Math.min(40_000, Math.max(6_000, airburst ? 4000 + burstM : crater.diameterM * 6, 1500 * Math.cbrt(energyMt)));
+  const strength = Math.min(1, 0.55 + Math.cbrt(energyMt) / 25);
   const windRad = (params.windDir * Math.PI) / 180;
   const windE = Math.sin(windRad) * params.windSpeed;
   const windN = Math.cos(windRad) * params.windSpeed;
@@ -84,8 +136,10 @@ async function createImpact(ctx: DisasterContext, site: Site, params: Params, se
   const ocean = ctx.providerMode === "ion" && site.heightM <= 0;
 
   const impact = Cartesian3.fromDegrees(site.lon, site.lat, site.heightM);
+  // Where the meteor's flight ends: the ground, or its burst point in the air.
+  const endPoint = airburst ? Cartesian3.fromDegrees(site.lon, site.lat, site.heightM + burstM) : impact;
   const plume = new Plume(viewer.scene, {
-    vent: impact,
+    vent: endPoint,
     columnHeightM: columnM,
     windEast: windE * columnM * 0.0015,
     windNorth: windN * columnM * 0.0015,
@@ -95,14 +149,14 @@ async function createImpact(ctx: DisasterContext, site: Site, params: Params, se
 
   // The ground: the main crater (Collins et al. scaling) and a few smaller
   // dents where pieces that broke off the meteor came down.
-  const craters: SculptEdit[] = [
+  const craters: SculptEdit[] = airburst ? [] : [
     {
       id: -1, kind: "crater", lon: site.lon, lat: site.lat, radiusM: craterR, heightM: crater.depthM, rimM: crater.rimM, seed: rng() * 10,
       // Rule of thumb for the central peak, not from the scaling paper.
       peakM: crater.complex ? crater.depthM * 0.3 : undefined,
     },
   ];
-  const secondaries = 2 + Math.floor(rng() * 3);
+  const secondaries = airburst ? 0 : 2 + Math.floor(rng() * 3);
   for (let k = 0; k < secondaries; k++) {
     const a = rng() * Math.PI * 2;
     const d = craterR * (1.9 + rng() * 1.8);
@@ -117,7 +171,7 @@ async function createImpact(ctx: DisasterContext, site: Site, params: Params, se
   const craterDelta = (lon: number, lat: number) => craters.reduce((s, c) => s + editDelta(c, lon, lat), 0);
 
   const entry = new MeteorEntry(viewer.scene, {
-    impact, up, east, north,
+    impact: endPoint, up, east, north,
     approachDeg: params.approach,
     angleDeg: params.angle,
     diameterM: params.diameter,
@@ -153,7 +207,7 @@ async function createImpact(ctx: DisasterContext, site: Site, params: Params, se
   let rockHeat = 0;
 
   // The fire grid, centred on the impact.
-  const fireHalfM = Math.min(40_000, Math.max(8_000, igniteR * 1.6));
+  const fireHalfM = Math.min(40_000, Math.max(8_000, igniteR * 1.6, housesR * 1.2));
   const fireCellM = (2 * fireHalfM) / FIRE_GRID;
   const fdLat = fireHalfM / 110_540;
   const fdLon = fireHalfM / metresPerLon;
@@ -284,7 +338,11 @@ async function createImpact(ctx: DisasterContext, site: Site, params: Params, se
           if (!impacted) return "none";
           const d = Math.hypot((ref.lon - site.lon) * metresPerLon, (ref.lat - site.lat) * 110_540);
           if (d < craterR * 2.2) return "obliterate";
-          if (d < blastR) return "bury";
+          // Nothing happens until the blast wave gets there.
+          if (since < blastArrival(d)) return "none";
+          if (d < concreteR) return "obliterate";
+          if (d < blastR) return d < igniteR ? "bury" : "collapse";
+          if (d < windowsR && d > igniteR) return "damage";
           const model = wildfire?.model;
           if (!model) return "none";
           const col = Math.floor(((ref.lon - (site.lon - fdLon)) / (2 * fdLon)) * FIRE_GRID);
@@ -297,6 +355,44 @@ async function createImpact(ctx: DisasterContext, site: Site, params: Params, se
         up,
       })
     : undefined;
+
+  // Damage zones drawn on the ground once it hits: where concrete buildings
+  // are destroyed, houses flattened, windows broken, and fires start.
+  const rings = new CustomDataSource("impact-rings");
+  rings.show = false;
+  void viewer.dataSources.add(rings);
+  const ringSpecs: Array<[number, string, string]> = [
+    [concreteR, "#ff3030", "20 psi · concrete destroyed"],
+    [housesR, "#ff8a1f", "5 psi · houses flattened"],
+    [windowsR, "#ffd84a", "1 psi · windows shatter"],
+    [igniteR, "#ff5a8a", "Heat flash · fires start"],
+  ];
+  for (const [radius, colour, text] of ringSpecs) {
+    if (radius < 50) continue;
+    const pts: number[] = [];
+    for (let k = 0; k <= 96; k++) {
+      const a = (k / 96) * Math.PI * 2;
+      pts.push(site.lon + (Math.sin(a) * radius) / metresPerLon, site.lat + (Math.cos(a) * radius) / 110_540);
+    }
+    const c = Color.fromCssColorString(colour);
+    rings.entities.add({
+      polyline: { positions: Cartesian3.fromDegreesArray(pts), width: 2.5, material: new ColorMaterialProperty(c.withAlpha(0.85)), clampToGround: true },
+    });
+    rings.entities.add({
+      position: Cartesian3.fromDegrees(site.lon, site.lat + radius / 110_540, site.heightM),
+      label: {
+        text: `${text} · ${km(radius)}`,
+        font: "600 13px system-ui, sans-serif",
+        fillColor: c,
+        outlineColor: Color.fromCssColorString("#0b0d12"),
+        outlineWidth: 4,
+        style: LabelStyle.FILL_AND_OUTLINE,
+        heightReference: HeightReference.CLAMP_TO_GROUND,
+        pixelOffset: new Cartesian2(0, -8),
+        disableDepthTestDistance: Number.POSITIVE_INFINITY,
+      },
+    });
+  }
 
   const baseLayer = viewer.imageryLayers.get(0);
   const baseBrightness = baseLayer?.brightness ?? 1;
@@ -337,7 +433,7 @@ async function createImpact(ctx: DisasterContext, site: Site, params: Params, se
       lon: site.lon,
       lat: site.lat,
       heightM: site.heightM + columnM * 0.25,
-      range: Math.max(15_000, columnM * 1.6, igniteR * 1.2),
+      range: Math.min(250_000, Math.max(15_000, columnM * 1.6, igniteR * 1.2, burstM * 2.2, housesR * 2)),
       // Side-on to the approach, so the meteor crosses the frame.
       heading: (params.approach + 90) % 360,
       pitch: -9,
@@ -354,13 +450,17 @@ async function createImpact(ctx: DisasterContext, site: Site, params: Params, se
         booms++;
         plume.boom(strength);
         sound.boom(1);
-        debris.burst(Math.round((160 + crater.diameterM / 20) * budget), 1);
-        // Dent the real terrain and start the fires.
-        ctx.setGroundDamage(craters);
-        craterPaint.show = visible;
-        wildfire?.model.ignite(FIRE_GRID / 2, FIRE_GRID / 2, igniteR, craterR * BARE_REACH, true);
+        if (!airburst) {
+          debris.burst(Math.round((160 + crater.diameterM / 20) * budget), 1);
+          // Dent the real terrain.
+          ctx.setGroundDamage(craters);
+          craterPaint.show = visible;
+        }
+        rings.show = visible;
+        // The fireball's heat sets dry vegetation alight out to igniteR.
+        if (igniteR > 0) wildfire?.model.ignite(FIRE_GRID / 2, FIRE_GRID / 2, igniteR, craterR * BARE_REACH, true);
       }
-      if (impacted && !meteorite && pieces) {
+      if (impacted && !airburst && !meteorite && pieces) {
         meteorite = new Meteorite(viewer.scene, pieces, rockRng);
         meteorite.show = visible;
       }
@@ -370,12 +470,12 @@ async function createImpact(ctx: DisasterContext, site: Site, params: Params, se
       if (impacted && !focused && since >= FOCUS_AFTER_S) {
         focused = true;
         ctx.focus({
-          lon: spotLonLat[0].lon,
-          lat: spotLonLat[0].lat,
-          heightM: pieces?.[0].groundM ?? site.heightM - crater.depthM,
-          range: Math.min(15_000, Math.max(500, crater.diameterM * 0.75)),
+          lon: airburst ? site.lon : spotLonLat[0].lon,
+          lat: airburst ? site.lat : spotLonLat[0].lat,
+          heightM: airburst ? site.heightM : (pieces?.[0].groundM ?? site.heightM - crater.depthM),
+          range: airburst ? Math.min(120_000, Math.max(4000, housesR * 2.5)) : Math.min(15_000, Math.max(500, crater.diameterM * 0.75)),
           heading: (params.approach + 90) % 360,
-          pitch: -32,
+          pitch: airburst ? -40 : -32,
         });
       }
 
@@ -387,8 +487,8 @@ async function createImpact(ctx: DisasterContext, site: Site, params: Params, se
       plume.set(
         {
           steam: 0,
-          ash: since >= 0 && since < 5 ? 70 : 0,
-          ejecta: since >= 0 && since < 4 ? 40 : 0,
+          ash: since >= 0 && since < 5 ? (airburst ? 25 : 70) : 0,
+          ejecta: !airburst && since >= 0 && since < 4 ? 40 : 0,
           glow: since < 0 ? 0 : Math.max(0, 1 - since / 4),
         },
         budget,
@@ -418,7 +518,12 @@ async function createImpact(ctx: DisasterContext, site: Site, params: Params, se
         sound.level("rumble", 0);
       }
       current = {
-        phase: since < 0 ? "Incoming" : since < 8 ? "Impact" : elapsed < duration * 0.7 ? "Firestorm" : elapsed < duration ? "Aftermath" : "Ended",
+        phase:
+        elapsed >= duration ? "Ended"
+          : since < 0 ? "Incoming"
+            : since < 8 ? (airburst ? "Airburst" : "Impact")
+              : since < Math.min(blastArrival(windowsR), duration * 0.5) ? "Blast wave spreading"
+                : elapsed < duration * 0.7 ? "Firestorm" : "Aftermath",
         metrics: metrics(),
         booms,
       };
@@ -435,7 +540,8 @@ async function createImpact(ctx: DisasterContext, site: Site, params: Params, se
       plume.show = show;
       entry.show = show;
       debris.show = show;
-      craterPaint.show = show && impacted;
+      craterPaint.show = show && impacted && !airburst;
+      rings.show = show && impacted;
       if (meteorite) meteorite.show = show;
       if (wildfire) wildfire.show = show;
       if (fires) fires.show = show;
@@ -450,6 +556,7 @@ async function createImpact(ctx: DisasterContext, site: Site, params: Params, se
       entry.destroy();
       debris.destroy();
       craterPaint.destroy();
+      viewer.dataSources.remove(rings, true);
       meteorite?.destroy();
       wildfire?.destroy();
       fires?.destroy();
@@ -464,16 +571,41 @@ async function createImpact(ctx: DisasterContext, site: Site, params: Params, se
       {
         label: "Meteor",
         value: `${params.diameter} m rock at ${params.speed} km/s, ${params.angle}°`,
-        note: `About ${energyMt < 10 ? energyMt.toFixed(1) : Math.round(energyMt).toLocaleString()} megatons of TNT`,
+        note: `${formatMt(startMt)} of TNT on arrival${fall.breakupM ? `; breaks apart ${(fall.breakupM / 1000).toFixed(0)} km up` : "; stays in one piece"}`,
+      },
+      airburst
+        ? {
+            label: "Airburst",
+            value: `Explodes ${(burstM / 1000).toFixed(1)} km up · ${formatMt(energyMt)}`,
+            note: "No crater: the fragments spread and burst in the air, like Tunguska (1908) and Chelyabinsk (2013). Collins et al. (2005)",
+          }
+        : {
+            label: "Crater",
+            value: `${(crater.diameterM / 1000).toFixed(1)} km wide, ${Math.round(crater.depthM).toLocaleString()} m deep`,
+            note: `Hits at ${(fall.speedMs / 1000).toFixed(1)} km/s with ${formatMt(energyMt)}; ${crater.complex ? "complex crater with a central peak" : "bowl-shaped crater"}; Collins et al. (2005)`,
+          },
+      {
+        label: "Blast wave",
+        value: [
+          concreteR >= 10 && `${km(concreteR)} concrete destroyed`,
+          housesR >= 10 && `${km(housesR)} houses flattened`,
+          windowsR >= 10 ? `${km(windowsR)} windows break` : "Too high up to break windows",
+        ].filter(Boolean).join(" · "),
+        note: `20, 5 and 1 psi overpressure (Glasstone & Dolan); reaches ${km(windowsR)} after ${Math.round(blastArrival(windowsR))} s`,
       },
       {
-        label: "Crater",
-        value: `${(crater.diameterM / 1000).toFixed(1)} km wide, ${Math.round(crater.depthM).toLocaleString()} m deep`,
-        note: `${crater.complex ? "Complex crater with a central peak" : "Bowl-shaped crater"}; Collins et al. (2005) scaling estimate`,
+        label: "Heat flash",
+        value: igniteR > 0 ? `Fires out to ${km(igniteR)} · burns to ${km(groundHeat(burnsR))}` : "Too high to set the ground alight",
+        note: "Dry vegetation ignites; third-degree burns on exposed skin",
+      },
+      {
+        label: "Ground shaking",
+        value: quakeMag > 2 ? `Like a magnitude ${quakeMag.toFixed(1)} earthquake` : "Barely felt",
+        note: "Seismic efficiency 1 in 10,000 (Collins et al. eq. 40)",
       },
     ];
     if (impacted) {
-      list.push({
+      if (!airburst) list.push({
         label: "Meteorite",
         value: `${Math.round(remnantR * 2)} m main mass, ${spots.length - 1} fragments · ${rockHeat > 0.5 ? "glowing hot" : rockHeat > 0.12 ? "cooling" : "cold"}`,
         note: "Most of a rock this fast would melt or vaporise; the main mass is kept so you can see it",
@@ -503,4 +635,14 @@ async function createImpact(ctx: DisasterContext, site: Site, params: Params, se
   }
 
   return instance;
+}
+
+function km(m: number): string {
+  return m < 1000 ? `${Math.round(m / 10) * 10} m` : `${(m / 1000).toFixed(m < 10_000 ? 1 : 0)} km`;
+}
+
+function formatMt(mt: number): string {
+  if (mt < 0.001) return `${(mt * 1e6).toFixed(0)} tons`;
+  if (mt < 1) return `${(mt * 1000).toFixed(0)} kilotons`;
+  return `${mt < 10 ? mt.toFixed(1) : Math.round(mt).toLocaleString()} megatons`;
 }

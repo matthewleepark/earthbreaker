@@ -346,7 +346,8 @@ async function createEruption(ctx: DisasterContext, site: Site, params: Params, 
 
   function metrics(): Metric[] {
     const list: Metric[] = [
-      { label: "Ash column", value: `${(columnM / 1000).toFixed(1)} km`, note: "Set by intensity and scale, not computed" },
+      { label: "Ash column", value: `${(columnM / 1000).toFixed(1)} km`, note: "Set by intensity and scale" },
+      eruptionRate(columnM),
     ];
     if (!lavaOn) return list;
     if (!sim) return [...list, { label: "Lava", value: "Reading terrain…" }];
@@ -371,3 +372,22 @@ async function createEruption(ctx: DisasterContext, site: Site, params: Params, 
   return instance;
 }
 
+/**
+ * The magma flow it takes to hold up an ash column this tall, from the
+ * relation the USGS uses for ash forecasts (Mastin et al. 2009: H = 2.00 V^0.241,
+ * H in km above the vent, V in m³/s of dense rock), and the VEI that flow
+ * would reach if it kept going for 9 hours, as Mount St. Helens did in 1980.
+ */
+function eruptionRate(columnM: number): Metric {
+  const dre = (columnM / 1000 / 2) ** (1 / 0.241);
+  const massRate = dre * 2500;
+  // Loose tephra is about 2.5 times the volume of the dense rock it came from.
+  const bulkM3 = dre * 9 * 3600 * 2.5;
+  const vei = Math.max(0, Math.min(8, Math.floor(Math.log10(bulkM3) - 4)));
+  const mass = massRate >= 1e6 ? `${(massRate / 1e6).toFixed(massRate < 1e7 ? 1 : 0)} million kg/s` : `${Math.round(massRate / 1000).toLocaleString()} t/s`;
+  return {
+    label: "Eruption rate",
+    value: `${mass} of magma`,
+    note: `Needed to hold up this column (Mastin et al. 2009); VEI ${vei} if it lasted 9 hours`,
+  };
+}
